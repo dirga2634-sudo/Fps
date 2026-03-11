@@ -1,0 +1,596 @@
+-- =====================================================
+--  VOID STRIKER FPS — LocalScript (GunSystem)
+--  Taruh di: StarterPlayerScripts
+-- =====================================================
+
+local Players        = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService     = game:GetService("RunService")
+local TweenService   = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Camera         = workspace.CurrentCamera
+
+local player = Players.LocalPlayer
+local mouse  = player:GetMouse()
+
+-- ── Tunggu Remotes ─────────────────────────────────
+local Remotes = ReplicatedStorage:WaitForChild("Remotes", 10)
+local RE_Hit       = Remotes:WaitForChild("Hit")
+local RE_UpdateHUD = Remotes:WaitForChild("UpdateHUD")
+local RE_Killed    = Remotes:WaitForChild("Killed")
+local RF_GetStats  = Remotes:WaitForChild("GetStats")
+
+-- =====================================================
+--  GUN CONFIG
+-- =====================================================
+local GUNS = {
+    Rifle = {
+        damage       = 25,
+        fireRate     = 0.1,   -- detik antar tembakan
+        ammo         = 30,
+        maxAmmo      = 30,
+        reserveAmmo  = 120,
+        reloadTime   = 2.0,
+        range        = 500,
+        spread       = 0.02,  -- akurasi (0 = perfect)
+        auto         = true,
+        recoil       = 0.8,
+        bulletColor  = Color3.fromRGB(255, 220, 50),
+        displayName  = "AK-VOID",
+    },
+    Pistol = {
+        damage       = 40,
+        fireRate     = 0.4,
+        ammo         = 12,
+        maxAmmo      = 12,
+        reserveAmmo  = 48,
+        reloadTime   = 1.2,
+        range        = 300,
+        spread       = 0.01,
+        auto         = false,
+        recoil       = 1.5,
+        bulletColor  = Color3.fromRGB(100, 200, 255),
+        displayName  = "9MM-BLUE",
+    },
+    Sniper = {
+        damage       = 95,
+        fireRate     = 1.2,
+        ammo         = 5,
+        maxAmmo      = 5,
+        reserveAmmo  = 20,
+        reloadTime   = 3.0,
+        range        = 1000,
+        spread       = 0.002,
+        auto         = false,
+        recoil       = 4.0,
+        bulletColor  = Color3.fromRGB(255, 80, 80),
+        displayName  = "VOID-SR",
+    },
+}
+
+-- State
+local currentGunName  = "Rifle"
+local currentGun      = GUNS[currentGunName]
+local ammo            = currentGun.ammo
+local reserveAmmo     = currentGun.reserveAmmo
+local isReloading     = false
+local canShoot        = true
+local isShooting      = false
+local isADS           = false  -- Aim Down Sight
+
+-- =====================================================
+--  UI SETUP
+-- =====================================================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "FPS_HUD"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.Parent = player.PlayerGui
+
+-- ── CROSSHAIR ──────────────────────────────────────
+local crosshairFrame = Instance.new("Frame")
+crosshairFrame.Size = UDim2.new(0, 0, 0, 0)
+crosshairFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+crosshairFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+crosshairFrame.BackgroundTransparency = 1
+crosshairFrame.Parent = ScreenGui
+
+local function makeLine(size, pos)
+    local f = Instance.new("Frame")
+    f.Size = size
+    f.Position = pos
+    f.AnchorPoint = Vector2.new(0.5, 0.5)
+    f.BackgroundColor3 = Color3.new(1,1,1)
+    f.BorderSizePixel = 0
+    f.Parent = crosshairFrame
+    local uic = Instance.new("UICorner"); uic.CornerRadius = UDim.new(1,0); uic.Parent = f
+    return f
+end
+
+local chTop    = makeLine(UDim2.new(0,2,0,12), UDim2.new(0.5,0,0.5,-18))
+local chBottom = makeLine(UDim2.new(0,2,0,12), UDim2.new(0.5,0,0.5,18))
+local chLeft   = makeLine(UDim2.new(0,12,0,2), UDim2.new(0.5,-18,0.5,0))
+local chRight  = makeLine(UDim2.new(0,12,0,2), UDim2.new(0.5,18,0.5,0))
+local chDot    = makeLine(UDim2.new(0,3,0,3),  UDim2.new(0.5,0,0.5,0))
+
+local crosshairSpread = 18  -- base gap
+
+local function setCrosshairSpread(spread)
+    local s = spread
+    chTop.Position    = UDim2.new(0.5,0, 0.5,-s-6)
+    chBottom.Position = UDim2.new(0.5,0, 0.5, s+6)
+    chLeft.Position   = UDim2.new(0.5,-s-6, 0.5,0)
+    chRight.Position  = UDim2.new(0.5, s+6, 0.5,0)
+end
+
+-- ── AMMO HUD ───────────────────────────────────────
+local ammoFrame = Instance.new("Frame")
+ammoFrame.Size = UDim2.new(0,200,0,80)
+ammoFrame.Position = UDim2.new(1,-220,1,-110)
+ammoFrame.BackgroundTransparency = 1
+ammoFrame.Parent = ScreenGui
+
+local ammoMain = Instance.new("TextLabel")
+ammoMain.Size = UDim2.new(1,0,0.6,0)
+ammoMain.BackgroundTransparency = 1
+ammoMain.Font = Enum.Font.Code
+ammoMain.TextColor3 = Color3.fromRGB(255, 220, 50)
+ammoMain.TextStrokeTransparency = 0.3
+ammoMain.TextXAlignment = Enum.TextXAlignment.Right
+ammoMain.TextScaled = true
+ammoMain.Parent = ammoFrame
+
+local ammoReserve = Instance.new("TextLabel")
+ammoReserve.Size = UDim2.new(1,0,0.35,0)
+ammoReserve.Position = UDim2.new(0,0,0.65,0)
+ammoReserve.BackgroundTransparency = 1
+ammoReserve.Font = Enum.Font.Code
+ammoReserve.TextColor3 = Color3.fromRGB(180, 180, 180)
+ammoReserve.TextXAlignment = Enum.TextXAlignment.Right
+ammoReserve.TextScaled = true
+ammoReserve.Parent = ammoFrame
+
+local gunNameLabel = Instance.new("TextLabel")
+gunNameLabel.Size = UDim2.new(0,200,0,24)
+gunNameLabel.Position = UDim2.new(1,-220,1,-130)
+gunNameLabel.BackgroundTransparency = 1
+gunNameLabel.Font = Enum.Font.GothamBold
+gunNameLabel.TextColor3 = Color3.fromRGB(120,200,255)
+gunNameLabel.TextXAlignment = Enum.TextXAlignment.Right
+gunNameLabel.TextScaled = true
+gunNameLabel.Parent = ScreenGui
+
+-- ── KILL FEED ──────────────────────────────────────
+local killFeedFrame = Instance.new("Frame")
+killFeedFrame.Size = UDim2.new(0,350,0,200)
+killFeedFrame.Position = UDim2.new(1,-370,0,10)
+killFeedFrame.BackgroundTransparency = 1
+killFeedFrame.Parent = ScreenGui
+
+local killLayout = Instance.new("UIListLayout")
+killLayout.SortOrder = Enum.SortOrder.LayoutOrder
+killLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+killLayout.Padding = UDim.new(0,4)
+killLayout.Parent = killFeedFrame
+
+-- ── KILL/DEATH STATS ───────────────────────────────
+local statsFrame = Instance.new("Frame")
+statsFrame.Size = UDim2.new(0,160,0,50)
+statsFrame.Position = UDim2.new(0,10,1,-60)
+statsFrame.BackgroundTransparency = 1
+statsFrame.Parent = ScreenGui
+
+local kdLabel = Instance.new("TextLabel")
+kdLabel.Size = UDim2.new(1,0,1,0)
+kdLabel.BackgroundTransparency = 1
+kdLabel.Font = Enum.Font.GothamBold
+kdLabel.TextColor3 = Color3.fromRGB(255,255,255)
+kdLabel.TextXAlignment = Enum.TextXAlignment.Left
+kdLabel.TextScaled = true
+kdLabel.Text = "K: 0  D: 0"
+kdLabel.Parent = statsFrame
+
+-- ── RELOAD BAR ─────────────────────────────────────
+local reloadBar = Instance.new("Frame")
+reloadBar.Size = UDim2.new(0,200,0,6)
+reloadBar.AnchorPoint = Vector2.new(0.5,0)
+reloadBar.Position = UDim2.new(0.5,0,0.5,30)
+reloadBar.BackgroundColor3 = Color3.fromRGB(40,40,40)
+reloadBar.BorderSizePixel = 0
+reloadBar.Visible = false
+reloadBar.Parent = ScreenGui
+local reloadFill = Instance.new("Frame")
+reloadFill.Size = UDim2.new(0,0,1,0)
+reloadFill.BackgroundColor3 = Color3.fromRGB(255,200,50)
+reloadFill.BorderSizePixel = 0
+reloadFill.Parent = reloadBar
+local reloadText = Instance.new("TextLabel")
+reloadText.Size = UDim2.new(0,200,0,20)
+reloadText.AnchorPoint = Vector2.new(0.5,0)
+reloadText.Position = UDim2.new(0.5,0,0.5,42)
+reloadText.BackgroundTransparency = 1
+reloadText.Font = Enum.Font.GothamBold
+reloadText.TextColor3 = Color3.fromRGB(255,200,50)
+reloadText.TextScaled = true
+reloadText.Text = "RELOADING..."
+reloadText.Visible = false
+reloadText.Parent = ScreenGui
+
+-- ── HIT MARKER ─────────────────────────────────────
+local hitMarkerFrame = Instance.new("Frame")
+hitMarkerFrame.Size = UDim2.new(0,0,0,0)
+hitMarkerFrame.AnchorPoint = Vector2.new(0.5,0.5)
+hitMarkerFrame.Position = UDim2.new(0.5,0,0.5,0)
+hitMarkerFrame.BackgroundTransparency = 1
+hitMarkerFrame.Parent = ScreenGui
+
+local function makeHitLine(size, pos)
+    local f = Instance.new("Frame")
+    f.Size = size; f.Position = pos
+    f.AnchorPoint = Vector2.new(0.5,0.5)
+    f.BackgroundColor3 = Color3.fromRGB(255,50,50)
+    f.BorderSizePixel = 0
+    f.BackgroundTransparency = 1
+    f.Parent = hitMarkerFrame
+    return f
+end
+local hm1 = makeHitLine(UDim2.new(0,3,0,14), UDim2.new(0.5,0, 0.5,-14))
+local hm2 = makeHitLine(UDim2.new(0,3,0,14), UDim2.new(0.5,0, 0.5, 14))
+local hm3 = makeHitLine(UDim2.new(0,14,0,3), UDim2.new(0.5,-14,0.5,0))
+local hm4 = makeHitLine(UDim2.new(0,14,0,3), UDim2.new(0.5, 14,0.5,0))
+
+-- ── DEATH SCREEN ───────────────────────────────────
+local deathScreen = Instance.new("Frame")
+deathScreen.Size = UDim2.new(1,0,1,0)
+deathScreen.BackgroundColor3 = Color3.fromRGB(180,0,0)
+deathScreen.BackgroundTransparency = 1
+deathScreen.ZIndex = 20
+deathScreen.Visible = false
+deathScreen.Parent = ScreenGui
+local deathLabel = Instance.new("TextLabel")
+deathLabel.Size = UDim2.new(1,0,0.3,0)
+deathLabel.AnchorPoint = Vector2.new(0.5,0.5)
+deathLabel.Position = UDim2.new(0.5,0,0.5,0)
+deathLabel.BackgroundTransparency = 1
+deathLabel.Font = Enum.Font.GothamBold
+deathLabel.TextColor3 = Color3.fromRGB(255,255,255)
+deathLabel.TextScaled = true
+deathLabel.Text = "YOU DIED"
+deathLabel.ZIndex = 21
+deathLabel.Parent = deathScreen
+
+-- ── GUN SWITCH HINT ────────────────────────────────
+local switchHint = Instance.new("TextLabel")
+switchHint.Size = UDim2.new(0,300,0,20)
+switchHint.Position = UDim2.new(0.5,-150,0,10)
+switchHint.BackgroundTransparency = 1
+switchHint.Font = Enum.Font.Code
+switchHint.TextColor3 = Color3.fromRGB(180,180,180)
+switchHint.TextScaled = true
+switchHint.Text = "[1] Rifle  [2] Pistol  [3] Sniper  |  [R] Reload  [RMB] ADS"
+switchHint.Parent = ScreenGui
+
+-- =====================================================
+--  HELPER FUNCTIONS
+-- =====================================================
+local function updateAmmoHUD()
+    ammoMain.Text    = tostring(ammo)
+    ammoReserve.Text = "/ " .. tostring(reserveAmmo)
+    gunNameLabel.Text = currentGun.displayName
+    if ammo == 0 then
+        ammoMain.TextColor3 = Color3.fromRGB(255,80,80)
+    else
+        ammoMain.TextColor3 = Color3.fromRGB(255,220,50)
+    end
+end
+
+local function showHitMarker(headshot)
+    local col = headshot and Color3.fromRGB(255,200,0) or Color3.fromRGB(255,50,50)
+    for _, f in ipairs({hm1,hm2,hm3,hm4}) do
+        f.BackgroundColor3 = col
+        f.BackgroundTransparency = 0
+    end
+    task.delay(0.12, function()
+        for _, f in ipairs({hm1,hm2,hm3,hm4}) do
+            TweenService:Create(f, TweenInfo.new(0.1), {BackgroundTransparency=1}):Play()
+        end
+    end)
+end
+
+local function addKillFeed(killerName, victimName, headshot)
+    local entry = Instance.new("TextLabel")
+    entry.Size = UDim2.new(1,0,0,24)
+    entry.BackgroundColor3 = headshot and Color3.fromRGB(80,40,0) or Color3.fromRGB(30,30,30)
+    entry.BackgroundTransparency = 0.3
+    entry.Font = Enum.Font.GothamBold
+    entry.TextColor3 = headshot and Color3.fromRGB(255,200,50) or Color3.fromRGB(255,255,255)
+    entry.TextScaled = true
+    entry.Text = (headshot and "☆ " or "") .. killerName .. "  ✦  " .. victimName
+    entry.TextXAlignment = Enum.TextXAlignment.Right
+    entry.Parent = killFeedFrame
+    task.delay(5, function()
+        TweenService:Create(entry, TweenInfo.new(0.5), {TextTransparency=1, BackgroundTransparency=1}):Play()
+        task.wait(0.5)
+        entry:Destroy()
+    end)
+end
+
+-- =====================================================
+--  RELOAD
+-- =====================================================
+local function reload()
+    if isReloading then return end
+    if ammo == currentGun.maxAmmo then return end
+    if reserveAmmo <= 0 then return end
+
+    isReloading = true
+    canShoot = false
+    reloadBar.Visible = true
+    reloadText.Visible = true
+
+    local elapsed = 0
+    local rt = currentGun.reloadTime
+    while elapsed < rt do
+        elapsed += task.wait()
+        reloadFill.Size = UDim2.new(elapsed/rt, 0, 1, 0)
+        if not isReloading then break end
+    end
+
+    if isReloading then
+        local needed = currentGun.maxAmmo - ammo
+        local take   = math.min(needed, reserveAmmo)
+        ammo        += take
+        reserveAmmo -= take
+        updateAmmoHUD()
+    end
+
+    reloadBar.Visible  = false
+    reloadText.Visible = false
+    isReloading = false
+    canShoot    = true
+end
+
+-- =====================================================
+--  SHOOT
+-- =====================================================
+local lastShot = 0
+
+local function doShoot()
+    if not canShoot then return end
+    if isReloading then return end
+    if ammo <= 0 then
+        -- Sound cue (no ammo)
+        reload()
+        return
+    end
+
+    local now = tick()
+    if now - lastShot < currentGun.fireRate then return end
+    lastShot = now
+
+    ammo -= 1
+    updateAmmoHUD()
+
+    -- Recoil animasi crosshair
+    local recoilAmount = crosshairSpread + currentGun.recoil * 20
+    setCrosshairSpread(recoilAmount)
+    TweenService:Create(
+        chTop, TweenInfo.new(0.15, Enum.EasingStyle.Quad),
+        {Position = UDim2.new(0.5,0, 0.5, -(crosshairSpread+6))}
+    ):Play()
+    task.delay(0.15, function() setCrosshairSpread(crosshairSpread) end)
+
+    -- Raycast
+    local char = player.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+
+    local camCF = Camera.CFrame
+    local spread = currentGun.spread
+    local dir = (camCF.LookVector
+        + Vector3.new(
+            math.random(-1000,1000)/1000 * spread,
+            math.random(-1000,1000)/1000 * spread,
+            0
+        )).Unit
+
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.FilterDescendantsInstances = {char}
+
+    local result = workspace:Raycast(camCF.Position, dir * currentGun.range, rayParams)
+
+    -- Visual bullet trail
+    local endPos = result and result.Position or (camCF.Position + dir * currentGun.range)
+    local trailPart = Instance.new("Part")
+    trailPart.Size = Vector3.new(0.05, 0.05, (endPos - camCF.Position).Magnitude)
+    trailPart.CFrame = CFrame.lookAt(camCF.Position, endPos) * CFrame.new(0, 0, -trailPart.Size.Z/2)
+    trailPart.BrickColor = BrickColor.new("Bright yellow")
+    trailPart.Color = currentGun.bulletColor
+    trailPart.Material = Enum.Material.Neon
+    trailPart.CanCollide = false
+    trailPart.Anchored = true
+    trailPart.CastShadow = false
+    trailPart.Parent = workspace
+    TweenService:Create(trailPart, TweenInfo.new(0.08), {Transparency=1}):Play()
+    game:GetService("Debris"):AddItem(trailPart, 0.1)
+
+    -- Hit detection
+    if result then
+        local hitInstance = result.Instance
+        local hitChar = hitInstance:FindFirstAncestorOfClass("Model")
+        if hitChar then
+            local humanoid = hitChar:FindFirstChildOfClass("Humanoid")
+            if humanoid and humanoid.Health > 0 then
+                local hitPart = hitInstance.Name
+                RE_Hit:FireServer(hitChar, currentGun.damage, hitPart)
+                showHitMarker(hitPart == "Head")
+
+                -- Hit particle
+                local spark = Instance.new("Part")
+                spark.Size = Vector3.new(0.3,0.3,0.3)
+                spark.CFrame = CFrame.new(result.Position)
+                spark.BrickColor = BrickColor.new("Bright red")
+                spark.Material = Enum.Material.Neon
+                spark.CanCollide = false
+                spark.Anchored = true
+                spark.Parent = workspace
+                TweenService:Create(spark, TweenInfo.new(0.2), {Size=Vector3.new(0.01,0.01,0.01), Transparency=1}):Play()
+                game:GetService("Debris"):AddItem(spark, 0.2)
+            end
+        end
+
+        -- Impact mark
+        local impact = Instance.new("Part")
+        impact.Size = Vector3.new(0.2, 0.2, 0.05)
+        impact.CFrame = CFrame.new(result.Position, result.Position + result.Normal)
+        impact.Color = Color3.fromRGB(40,40,40)
+        impact.CanCollide = false
+        impact.Anchored = true
+        impact.CastShadow = false
+        impact.Parent = workspace
+        game:GetService("Debris"):AddItem(impact, 10)
+    end
+
+    -- Auto reload
+    if ammo == 0 and reserveAmmo > 0 then
+        task.spawn(reload)
+    end
+end
+
+-- =====================================================
+--  ADS (Aim Down Sight)
+-- =====================================================
+local defaultFOV   = 70
+local adsFOV       = 45
+local sniperADSFOV = 20
+
+local function setADS(state)
+    isADS = state
+    local targetFOV = state and (currentGunName == "Sniper" and sniperADSFOV or adsFOV) or defaultFOV
+    TweenService:Create(Camera, TweenInfo.new(0.15), {FieldOfView = targetFOV}):Play()
+    chDot.Visible = not state
+    for _, line in ipairs({chTop,chBottom,chLeft,chRight}) do
+        line.Visible = not state
+    end
+    crosshairSpread = state and (currentGunName == "Sniper" and 2 or 10) or 18
+    setCrosshairSpread(crosshairSpread)
+end
+
+-- =====================================================
+--  GUN SWITCH
+-- =====================================================
+local function switchGun(name)
+    if isReloading then
+        isReloading = false
+        canShoot = true
+        reloadBar.Visible = false
+        reloadText.Visible = false
+    end
+    currentGunName = name
+    currentGun     = GUNS[name]
+    ammo           = currentGun.ammo
+    reserveAmmo    = currentGun.reserveAmmo
+    setADS(false)
+    updateAmmoHUD()
+end
+
+-- =====================================================
+--  INPUT
+-- =====================================================
+UserInputService.InputBegan:Connect(function(input, gpe)
+    if gpe then return end
+
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        isShooting = true
+        doShoot()
+    end
+
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        setADS(true)
+    end
+
+    if input.KeyCode == Enum.KeyCode.R then
+        task.spawn(reload)
+    end
+    if input.KeyCode == Enum.KeyCode.One   then switchGun("Rifle")  end
+    if input.KeyCode == Enum.KeyCode.Two   then switchGun("Pistol") end
+    if input.KeyCode == Enum.KeyCode.Three then switchGun("Sniper") end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        isShooting = false
+    end
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        setADS(false)
+    end
+end)
+
+-- Auto fire loop
+RunService.Heartbeat:Connect(function()
+    if isShooting and currentGun.auto then
+        doShoot()
+    end
+end)
+
+-- =====================================================
+--  REMOTE LISTENERS
+-- =====================================================
+RE_UpdateHUD.OnClientEvent:Connect(function(stats)
+    if stats then
+        kdLabel.Text = "K: " .. (stats.kills or 0) .. "  D: " .. (stats.deaths or 0)
+    end
+end)
+
+RE_Killed.OnClientEvent:Connect(function(killerName, victimName, headshot)
+    if victimName then
+        -- Kill feed broadcast
+        addKillFeed(killerName, victimName or "?", headshot)
+
+        -- Death screen untuk player ini
+        if victimName == player.Name then
+            deathScreen.Visible = true
+            deathLabel.Text = "YOU WERE KILLED BY\n" .. killerName
+            TweenService:Create(deathScreen, TweenInfo.new(0.3), {BackgroundTransparency=0.4}):Play()
+            task.delay(4.5, function()
+                TweenService:Create(deathScreen, TweenInfo.new(0.5), {BackgroundTransparency=1}):Play()
+                task.wait(0.5)
+                deathScreen.Visible = false
+            end)
+        end
+    end
+end)
+
+-- =====================================================
+--  CHARACTER RESPAWN
+-- =====================================================
+player.CharacterAdded:Connect(function()
+    -- Reset ammo on spawn
+    ammo        = currentGun.ammo
+    reserveAmmo = currentGun.reserveAmmo
+    isReloading = false
+    canShoot    = true
+    setADS(false)
+    updateAmmoHUD()
+
+    -- Fetch updated stats
+    task.spawn(function()
+        task.wait(1)
+        local stats = RF_GetStats:InvokeServer()
+        if stats then
+            kdLabel.Text = "K: " .. (stats.kills or 0) .. "  D: " .. (stats.deaths or 0)
+        end
+    end)
+end)
+
+-- ── Lock mouse ─────────────────────────────────────
+UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+player.Character and updateAmmoHUD()
+
+-- Init
+updateAmmoHUD()
+setCrosshairSpread(crosshairSpread)
+
+print("[GunSystem] Client ready ✓  |  Gun:", currentGun.displayName
